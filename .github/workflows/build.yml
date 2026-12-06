@@ -1,0 +1,93 @@
+name: Build QuantumMouseX APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Jenis build"
+        type: choice
+        options: [ debug, release ]
+        default: debug
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Dua cara upload ke repo, dua-duanya jalan:
+      #  (a) isi project langsung di root repo (ada settings.gradle.kts)  -> dibuild di tempat
+      #  (b) cuma satu file QuantumMouseX*.zip di root repo               -> zip terbaru di-unzip ke folder project
+      - name: Siapkan project QuantumMouseX
+        id: prep
+        run: |
+          if [ -f settings.gradle.kts ] || [ -f settings.gradle ]; then
+            DIR="."
+          else
+            ZIP=$(ls -t QuantumMouseX*.zip 2>/dev/null | head -n 1 || true)
+            if [ -z "$ZIP" ]; then
+              echo "::error::Tidak ada project. Taruh isi project di root repo, atau upload file QuantumMouseX*.zip ke root repo."
+              exit 1
+            fi
+            echo "Memakai zip: $ZIP"
+            unzip -q "$ZIP" -d project
+            SETTINGS=$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1)
+            if [ -z "$SETTINGS" ]; then
+              echo "::error::settings.gradle(.kts) tidak ditemukan di dalam $ZIP"
+              exit 1
+            fi
+            DIR=$(dirname "$SETTINGS")
+          fi
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "Folder project: $DIR"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK
+        working-directory: ${{ steps.prep.outputs.dir }}
+        env:
+          BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+        run: |
+          set -o pipefail
+          if [ "$BUILD_TYPE" = "release" ]; then TASK=assembleRelease; else TASK=assembleDebug; fi
+          gradle "$TASK" --stacktrace --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Ringkasan error build
+        if: failure()
+        run: |
+          [ -f build.log ] || exit 0
+          {
+            echo '## Build errors'
+            echo '```'
+            grep -E '^e: |error:|AAPT:|Execution failed|What went wrong|Caused by' -A3 build.log | head -80
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^e: ' build.log | head -20 | while IFS= read -r l; do echo "::error::${l}"; done || true
+
+      - name: Upload log build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Upload APK QuantumMouseX
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuantumMouseX-${{ github.event.inputs.build_type || 'debug' }}-${{ github.run_number }}
+          path: ${{ steps.prep.outputs.dir }}/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
